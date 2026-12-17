@@ -1,0 +1,36 @@
+# TorchKeep
+
+Offline Android vault for credit cards and gift cards. Native Kotlin + Jetpack Compose.
+Package `in.captaintorch.vault`, min Android 11 (API 30).
+
+## Build
+
+Uses the JDK and SDK that Bubblewrap installed:
+
+```sh
+export JAVA_HOME="C:/Users/yashs/.bubblewrap/jdk/jdk-17.0.20.1+1"
+./gradlew testDebugUnitTest assembleDebug     # app/build/outputs/apk/debug/app-debug.apk
+./gradlew assembleRelease                     # unsigned, needs signing for Play
+```
+
+Install on a phone: `~/.bubblewrap/android_sdk/platform-tools/adb install -r app/build/outputs/apk/debug/app-debug.apk`
+
+## Security model
+
+- No `INTERNET` permission: the app cannot reach the network.
+- KEK: AES-256 in Android Keystore (StrongBox when present), `setUserAuthenticationParameters(0, BIOMETRIC_STRONG | DEVICE_CREDENTIAL)`, `setUnlockedDeviceRequired`. Every unlock is a BiometricPrompt bound to a CryptoObject.
+- DEK: random AES-256 key, stored only wrapped by the KEK (`files/vault.key`), in memory only while unlocked, zeroed on lock.
+- Vault: `files/vault.bin` = AES-256-GCM(DEK, JSON).
+- Locks on leaving the app (2 min grace only for the backup file picker) and after 2 min idle.
+- `FLAG_SECURE`, tapjacking filter, sensitive clipboard with 45 s auto-clear, 20 s auto-hide for revealed values.
+- `allowBackup=false` + data extraction rules exclude everything.
+- Backup: `.ctvault` file = `CTVAULT1 | salt | AES-GCM(PBKDF2-SHA256 310k(passphrase), JSON)`.
+
+Removing the phone's screen lock destroys the KEK and the vault becomes unreadable (by design). Restore from a backup.
+
+## Code map
+
+- `security/Crypto.kt` key hierarchy, data cipher, session, backup crypto
+- `data/` models (credit card network detection, Luhn) and encrypted repository
+- `parse/GiftCardParser.kt` port of the website's Gift Card Extractor (`captaintorch/app/tools/gift-card/page.tsx`) plus amount, expiry, brand and Amazon claim codes; tests in `src/test`
+- `ui/` Compose screens; `MainActivity.kt` lock gate, auto-lock, unlock flow

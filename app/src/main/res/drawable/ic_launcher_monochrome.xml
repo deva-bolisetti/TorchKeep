@@ -1,0 +1,12 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp"
+    android:viewportWidth="108" android:viewportHeight="108">
+    <!-- TorchKeep mark (design E): card with a flame burning in its keyhole. Drawn on a 512 grid, scaled into the icon. -->
+    <group android:scaleX="0.1546" android:scaleY="0.1546" android:translateX="14.422" android:translateY="14.422">
+        <path android:fillColor="#FFFFFFFF" android:fillType="evenOdd" android:pathData="M94,128 H418 A32,32 0 0 1 450,160 V352 A32,32 0 0 1 418,384 H94 A32,32 0 0 1 62,352 V160 A32,32 0 0 1 94,128 Z M108.5,184.9 H152.6 A10.3,10.3 0 0 1 162.9,195.2 V223.7 A10.3,10.3 0 0 1 152.6,234 H108.5 A10.3,10.3 0 0 1 98.2,223.7 V195.2 A10.3,10.3 0 0 1 108.5,184.9 Z M106,324.5 H245.6 A7.75,7.75 0 0 1 245.6,340 H106 A7.75,7.75 0 0 1 106,324.5 Z M311,282.8 L300,330 H376 L365,282.8 A54,54 0 1 0 311,282.8 Z" />
+        <group android:scaleX="0.42" android:scaleY="0.42" android:translateX="230.48" android:translateY="183.7">
+            <path android:fillColor="#FFFFFFFF" android:pathData="M256,40 C270,80 310,96 310,140 C310,170 286,190 256,190 C226,190 202,170 202,140 C202,114 220,100 230,78 C234,98 242,108 250,112 C246,88 248,62 256,40 Z" />
+
+        </group>
+    </group>
+</vector>

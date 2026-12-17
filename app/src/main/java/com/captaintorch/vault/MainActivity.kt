@@ -1,0 +1,234 @@
+package com.captaintorch.vault
+
+import android.app.KeyguardManager
+import android.content.Intent
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
+import android.security.keystore.KeyPermanentlyInvalidatedException
+import android.view.WindowManager
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.biometric.BiometricManager.Authenticators.BIOMETRIC_STRONG
+import androidx.biometric.BiometricManager.Authenticators.DEVICE_CREDENTIAL
+import androidx.biometric.BiometricPrompt
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.core.content.ContextCompat
+import androidx.fragment.app.FragmentActivity
+import com.captaintorch.vault.data.VaultRepository
+import com.captaintorch.vault.security.DataCipher
+import com.captaintorch.vault.security.KeyManager
+import com.captaintorch.vault.security.KeyMissingException
+import com.captaintorch.vault.security.Session
+import com.captaintorch.vault.security.WrappedKey
+import com.captaintorch.vault.ui.Gate
+import com.captaintorch.vault.ui.GateScreen
+import com.captaintorch.vault.ui.ThemePrefs
+import com.captaintorch.vault.ui.VaultApp
+import com.captaintorch.vault.ui.VaultTheme
+
+class MainActivity : FragmentActivity() {
+
+    private lateinit var repo: VaultRepository
+    private lateinit var prompt: BiometricPrompt
+    private lateinit var keyguard: KeyguardManager
+
+    private var gate by mutableStateOf<Gate>(Gate.Locked)
+    private var sharedText by mutableStateOf<String?>(null)
+    private var dark by mutableStateOf(false)
+
+    private var pendingWrapped: WrappedKey? = null
+    private var externalPending = false
+    private var externalStoppedAt = 0L
+    /** Unlock was asked for while the phone itself was still locked: run it once the phone is unlocked. */
+    private var unlockWhenReady = false
+
+    private val handler = Handler(Looper.getMainLooper())
+    private val idleLock = Runnable { lock() }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        // No screenshots, no screen recording, blank thumbnail in Recents
+        if (!BuildConfig.ALLOW_SCREENSHOTS) {
+            window.setFlags(WindowManager.LayoutParams.FLAG_SECURE, WindowManager.LayoutParams.FLAG_SECURE)
+        }
+        enableEdgeToEdge()
+
+        repo = VaultRepository(applicationContext)
+        keyguard = getSystemService(KeyguardManager::class.java)
+        prompt = BiometricPrompt(this, ContextCompat.getMainExecutor(this), authCallback)
+        sharedText = sharedTextFrom(intent)
+        gate = if (keyguard.isDeviceSecure) Gate.Locked else Gate.NoScreenLock
+
+        dark = ThemePrefs.isDark(this)
+
+        setContent {
+            VaultTheme(dark = dark) {
+                when (val g = gate) {
+                    Gate.Unlocked -> VaultApp(
+                        repo = repo,
+                        sharedText = sharedText,
+                        onSharedConsumed = { sharedText = null },
+                        onLock = ::lock,
+                        onExternalLaunch = ::markExternalLaunch,
+                        strongBox = KeyManager.isStrongBox(),
+                        dark = dark,
+                        onToggleTheme = {
+                            dark = !dark
+                            ThemePrefs.setDark(this, dark)
+                        },
+                    )
+                    else -> GateScreen(
+                        gate = g,
+                        onUnlock = ::startUnlock,
+                        onEraseVault = {
+                            repo.wipeAll()
+                            gate = if (keyguard.isDeviceSecure) Gate.Locked else Gate.NoScreenLock
+                        },
+                    )
+                }
+            }
+        }
+        // Ignore taps when another app draws over us (tapjacking)
+        window.decorView.filterTouchesWhenObscured = true
+        // Android 14+: only real assistive tools (TalkBack, Switch Access) may read the screen;
+        // apps that merely hold accessibility access see nothing of the vault.
+        if (android.os.Build.VERSION.SDK_INT >= 34) {
+            window.decorView.setAccessibilityDataSensitive(android.view.View.ACCESSIBILITY_DATA_SENSITIVE_YES)
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        sharedTextFrom(intent)?.let { sharedText = it }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        if (gate == Gate.NoScreenLock && keyguard.isDeviceSecure) gate = Gate.Locked
+        if (externalPending) {
+            externalPending = false
+            if (SystemClock.elapsedRealtime() - externalStoppedAt > EXTERNAL_GRACE_MS) lock()
+        }
+    }
+
+    override fun onStop() {
+        super.onStop()
+        if (isChangingConfigurations) return
+        if (externalPending) externalStoppedAt = SystemClock.elapsedRealtime() else lock()
+    }
+
+    override fun onUserInteraction() {
+        super.onUserInteraction()
+        if (gate == Gate.Unlocked) restartIdleTimer()
+    }
+
+    override fun onDestroy() {
+        handler.removeCallbacks(idleLock)
+        if (isFinishing) lock()
+        super.onDestroy()
+    }
+
+    /** The file picker for backups is another app; don't lock while it's open (2 min grace). */
+    private fun markExternalLaunch() {
+        externalPending = true
+        externalStoppedAt = SystemClock.elapsedRealtime()
+    }
+
+    private fun restartIdleTimer() {
+        handler.removeCallbacks(idleLock)
+        handler.postDelayed(idleLock, IDLE_LOCK_MS)
+    }
+
+    private fun lock() {
+        handler.removeCallbacks(idleLock)
+        Session.close()
+        repo.clearMemory()
+        if (gate == Gate.Unlocked) gate = Gate.Locked
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus && unlockWhenReady && gate == Gate.Locked && !keyguard.isDeviceLocked) {
+            unlockWhenReady = false
+            startUnlock()
+        }
+    }
+
+    private fun startUnlock() {
+        if (!keyguard.isDeviceSecure) { gate = Gate.NoScreenLock; return }
+        // The vault key only works while the phone is unlocked (setUnlockedDeviceRequired). Waking the
+        // screen can show this activity a moment before the lock screen is gone: wait instead of failing.
+        if (keyguard.isDeviceLocked) { unlockWhenReady = true; return }
+        val wrapped = try {
+            repo.readWrappedKey()
+        } catch (e: Exception) {
+            gate = Gate.Broken("The vault key file on this phone is damaged."); return
+        }
+        if (wrapped == null && repo.hasData()) {
+            gate = Gate.Broken("The vault key file is missing, so the saved cards can't be decrypted."); return
+        }
+        val cipher = try {
+            KeyManager.unlockCipher(wrapped)
+        } catch (e: KeyPermanentlyInvalidatedException) {
+            gate = Gate.Broken(
+                "Your phone's screen lock was removed or reset, so Android destroyed the vault's hardware key. " +
+                    "The saved cards can no longer be decrypted on this phone.",
+            ); return
+        } catch (e: KeyMissingException) {
+            gate = Gate.Broken("The vault's hardware key is gone (app data was partly cleared)."); return
+        } catch (e: Exception) {
+            if (keyguard.isDeviceLocked) { unlockWhenReady = true; gate = Gate.Locked; return }
+            gate = Gate.Broken("Couldn't prepare the secure key: ${e.javaClass.simpleName}"); return
+        }
+        pendingWrapped = wrapped
+        val info = BiometricPrompt.PromptInfo.Builder()
+            .setTitle("Unlock TorchKeep")
+            .setSubtitle("Your cards stay encrypted on this phone")
+            .setAllowedAuthenticators(BIOMETRIC_STRONG or DEVICE_CREDENTIAL)
+            .build()
+        prompt.authenticate(info, BiometricPrompt.CryptoObject(cipher))
+    }
+
+    private val authCallback = object : BiometricPrompt.AuthenticationCallback() {
+        override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
+            val cipher = result.cryptoObject?.cipher ?: return
+            try {
+                val wrapped = pendingWrapped
+                val dek = if (wrapped != null) {
+                    cipher.doFinal(wrapped.data)
+                } else {
+                    // First run: make the data key and store it wrapped by the hardware key
+                    val fresh = DataCipher.newKey()
+                    val iv = cipher.iv
+                    repo.saveWrappedKey(WrappedKey(iv, cipher.doFinal(fresh)))
+                    fresh
+                }
+                Session.open(dek)
+                repo.load()
+                gate = Gate.Unlocked
+                restartIdleTimer()
+            } catch (e: Exception) {
+                Session.close()
+                gate = Gate.Broken("Couldn't decrypt the vault (${e.javaClass.simpleName}).")
+            } finally {
+                pendingWrapped = null
+            }
+        }
+    }
+
+    private fun sharedTextFrom(intent: Intent?): String? {
+        if (intent?.action != Intent.ACTION_SEND || intent.type != "text/plain") return null
+        val subject = intent.getStringExtra(Intent.EXTRA_SUBJECT).orEmpty()
+        val body = intent.getStringExtra(Intent.EXTRA_TEXT).orEmpty()
+        return listOf(subject, body).filter { it.isNotBlank() }.joinToString("\n").ifBlank { null }
+    }
+
+    companion object {
+        private const val IDLE_LOCK_MS = 2 * 60_000L
+        private const val EXTERNAL_GRACE_MS = 2 * 60_000L
+    }
+}

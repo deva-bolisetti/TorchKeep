@@ -34,3 +34,9 @@ Removing the phone's screen lock destroys the KEK and the vault becomes unreadab
 - `data/` models (credit card network detection, Luhn) and encrypted repository
 - `parse/GiftCardParser.kt` port of the website's Gift Card Extractor (`captaintorch/app/tools/gift-card/page.tsx`) plus amount, expiry, brand and Amazon claim codes; tests in `src/test`
 - `ui/` Compose screens; `MainActivity.kt` lock gate, auto-lock, unlock flow
+
+## License
+
+TorchKeep is free software, licensed under the [GNU General Public License v3.0](LICENSE). You may use, study, modify and share it. If you distribute a modified version, you must release its source under the same license.
+
+Copyright (C) 2026 Yash Sartanpara. "TorchKeep" and "CaptainTorch" are trademarks of their owner and are not covered by this license.
